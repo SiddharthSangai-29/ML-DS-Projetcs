@@ -1,0 +1,130 @@
+// OHLCV Data Extraction
+
+import requests
+import pandas as pd
+from datetime import datetime
+
+BASE_URL = "https://api.orderly.org"
+
+# Timestamp for filtering (Jan 1, 2022, in ms)
+CUTOFF = int(datetime(2022, 1, 1).timestamp() * 1000)
+
+def fetch_all_symbols():
+    resp = requests.get(f"{BASE_URL}/v1/public/info", timeout=10)
+    resp.raise_for_status()
+    return resp.json().get("data", {}).get("rows", [])
+
+def filter_by_date(symbols, cutoff=CUTOFF):
+    return [s for s in symbols if s.get("created_time", 0) >= cutoff]
+
+def to_dataframe(symbols):
+    rows = [
+        {
+            "symbol": s["symbol"],
+            "name": s.get("name"),
+            "base": s.get("base"),
+            "quote": s.get("quote"),
+            "created_time": datetime.fromtimestamp(s["created_time"] / 1000),
+        }
+        for s in symbols
+    ]
+    return pd.DataFrame(rows)
+
+if __name__ == "__main__":
+    symbols = fetch_all_symbols()
+    print(f"Total symbols fetched: {len(symbols)}")
+
+    filtered = filter_by_date(symbols)
+    print(f"Symbols listed after Jan 1, 2022: {len(filtered)}")
+
+    df = to_dataframe(filtered)
+    df.to_csv("orderly_symbols_after_2022.csv", index=False)
+    print("Saved filtered symbols to orderly_symbols_after_2022.csv")
+
+
+// Forward Return Calculations
+# report_forward_returns_polished.py
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+from sklearn.linear_model import LinearRegression
+
+# --- File paths ---
+excel_file = r"E:\CryptoDataProject\Forward_Mean_Cumulative_Returns_FullList.xlsx"
+output_pdf = r"E:\CryptoDataProject\Forward_Returns_Report.pdf"
+
+# --- Horizons ---
+horizons = [1, 7, 30, 60, 90]
+
+# --- Load mean returns per coin ---
+df = pd.read_excel(excel_file, sheet_name="coin_mean_returns")
+df = df.set_index("symbol")
+
+# ---------------------- PDF Report ----------------------
+with PdfPages(output_pdf) as pdf:
+
+    # 1. Forward Returns 
+    mean_returns = df.mean().to_frame("mean_return").reset_index()
+
+    plt.figure(figsize=(8,5))
+    bars = plt.bar([c.replace("fwd_ret_", "") for c in mean_returns["index"]],
+                   mean_returns["mean_return"]*100,  # convert to %
+                   color="steelblue", edgecolor="black")
+
+    # Add values on top of bars
+    for bar in bars:
+        height = bar.get_height()
+        plt.text(bar.get_x() + bar.get_width()/2, height,
+                 f"{height:.2f}%", ha="center", va="bottom", fontsize=9)
+
+    plt.title("Mean Forward Returns from Listing (All Coins)", fontsize=14, weight="bold")
+    plt.ylabel("Mean Return (%)", fontsize=12)
+    plt.xlabel("Horizon", fontsize=12)
+    plt.grid(axis="y", linestyle="--", alpha=0.6)
+    plt.tight_layout()
+    pdf.savefig(); plt.close()
+
+    # 2. Regression scatter plots vs 90d (log returns)
+    for h in horizons[:-1]:  # 1d,7d,30d,60d against 90d
+        xcol, ycol = f"fwd_ret_{h}d", f"fwd_ret_90d"
+        if xcol not in df.columns or ycol not in df.columns:
+            continue
+
+        x = np.log1p(df[xcol].values).reshape(-1,1)   # log(1+r)
+        y = np.log1p(df[ycol].values)                 # log(1+r)
+        mask = ~np.isnan(x[:,0]) & ~np.isnan(y)
+        x, y = x[mask], y[mask]
+
+        if len(x) > 5:
+            model = LinearRegression().fit(x, y)
+            y_pred = model.predict(x)
+            corr = np.corrcoef(x[:,0], y)[0,1]
+
+            plt.figure(figsize=(6,6))
+            plt.scatter(x, y, alpha=0.6, color="royalblue", edgecolor="k")
+            plt.plot(x, y_pred, color="red", linewidth=2, label="Regression Line")
+            plt.title(f"{h}d vs 90d Forward Log Return\nCorrelation = {corr:.2f}", 
+                      fontsize=13, weight="bold")
+            plt.xlabel(f"{h}d Forward Log Return (log1p)", fontsize=11)
+            plt.ylabel("90d Forward Log Return (log1p)", fontsize=11)
+            plt.legend()
+            plt.grid(alpha=0.4, linestyle="--")
+            plt.tight_layout()
+            pdf.savefig(); plt.close()
+
+    # 3. Distribution of Daily Log Returns
+    if "fwd_ret_1d" in df.columns:
+        log_1d = np.log1p(df["fwd_ret_1d"].dropna())
+        plt.figure(figsize=(8,4))
+        plt.hist(log_1d, bins=40, alpha=0.7, edgecolor="black", color="teal")
+        mu, sigma = log_1d.mean(), log_1d.std()
+        plt.title(f"Distribution of Daily (1d) Log Returns\nMean={mu:.4f}, Std={sigma:.4f}",
+                  fontsize=13, weight="bold")
+        plt.xlabel("1d Log Return", fontsize=11)
+        plt.ylabel("Frequency", fontsize=11)
+        plt.grid(alpha=0.4, linestyle="--")
+        plt.tight_layout()
+        pdf.savefig(); plt.close()
+
+print(f"✅ Report saved to {output_pdf}")
